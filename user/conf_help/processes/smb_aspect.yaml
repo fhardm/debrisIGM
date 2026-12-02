@@ -10,8 +10,41 @@ file:
   Description: Path to the smb file
 array:
   Type: list
-  Description: Array of smb parameters ("time", "gradabl", "gradacc", "ela", "accmax")
+  Description: Array SMB parameters. With ela_forcing.type=array, columns are time, gradabl, gradacc, ela, accmax. Function modes use time, gradabl, gradacc, accmax; an ignored ELA placeholder may remain before accmax.
 solar_elevation:
   Type: float
   Units: degrees
   Description: Solar elevation angle
+ela_forcing:
+  type:
+    Type: str
+    Description: ELA forcing type; array (default) or expression. The former top-level sinusoidal type remains an alias.
+  function:
+    Type: str
+    Description: Expression subtype; sinusoidal (built-in) or custom (evaluate the expression field).
+  expression:
+    Type: str
+    Description: Safe scalar expression in t and pi, using parameters and arithmetic, comparisons, sin, cos, tan, exp, log, sqrt, abs, minimum, maximum, where, and clip. Example mean + amplitude*sin(2*pi*(t-origin)/period+phase).
+  parameters:
+    Type: dict
+    Description: Numeric names and values available in expression mode.
+  mean_m:
+    Type: float
+    Units: m
+    Description: Mean ELA for sinusoidal forcing.
+  amplitude_m:
+    Type: float
+    Units: m
+    Description: Non-negative ELA oscillation amplitude.
+  period_years:
+    Type: float
+    Units: years
+    Description: Positive period of the ELA sine wave.
+  phase_rad:
+    Type: float
+    Units: radians
+    Description: Phase offset in the sinusoidal ELA cycle.
+  time_origin_years:
+    Type: float
+    Units: years
+    Description: Time at which the sinusoidal phase is evaluated as zero before phase_rad is added.

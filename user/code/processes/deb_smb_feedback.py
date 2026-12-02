@@ -58,10 +58,14 @@ def deb_smb(cfg, state):
             
             if cfg.processes.debris_cover.smb.cliffs:
                 cliff_deb_smb(cfg, state)
-                melt_rate_clean = smb_clean / 80.0
-                cliff_smb_ef = 1.0 + 4.33 * tf.exp(24.5 * melt_rate_clean)
-                state.smb = state.smb * (1 - state.cliffs_total) + smb_clean * state.cliffs_total * cliff_smb_ef
-                state.cliff_smb_effect = smb_clean * state.cliffs_total * cliff_smb_ef
+                melt_rate_clean = smb_clean / 80.0 # assuming a melt season of 80 days
+                cliff_smb_ef = 1.0 + 4.33 * tf.exp(24.5 * melt_rate_clean) # Enhancement factor for cliff SMB based on melt rate (Miles et al., 2022)
+                smb_nocliff = state.smb
+                cliff_fraction = tf.where(
+                    smb_nocliff < 0, state.cliffs_total, tf.zeros_like(state.cliffs_total)
+                )
+                state.smb = smb_nocliff * (1 - cliff_fraction) + smb_clean * cliff_fraction * cliff_smb_ef
+                state.cliff_smb_effect = state.smb - smb_nocliff
     return state
 
 def cliff_deb_smb(cfg, state):

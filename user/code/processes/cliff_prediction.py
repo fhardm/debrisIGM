@@ -34,13 +34,17 @@ from cliff_utils import (
 
 __all__ = ("predict_cliff_area_fractions", "predict_from_state")
 
-CATEGORY_SPECIFIC_BACKENDS = frozenset(("run039", "run041"))
+CATEGORY_SPECIFIC_BACKENDS = frozenset(("run039", "run041", "run049"))
 
 
 def _configured_backend(config, model_bundle=None):
     model_file = Path(get_config_value(config, "model_file", None) or DEFAULT_MODEL_FILE).name
     if model_file == "cliff_type_models.joblib":
         return "legacy_three_predictor"
+    if model_bundle is not None and "include_downstream_by_category" in model_bundle:
+        return "run049"
+    if "run049" in model_file:
+        return "run049"
     if model_bundle is not None and "window_sizes_by_category" in model_bundle:
         return "run039" if float(model_bundle.get("grid_m", 100.0)) == 50.0 else "run041"
     if model_bundle is not None:
@@ -87,7 +91,10 @@ def predict_cliff_area_fractions(
     else:
         backend = _configured_backend(config, model_bundle)
     if parameters is None:
-        parameter_path = artifact_path(get_config_value(config, "parameters_file", DEFAULT_PARAMETERS_FILE))
+        parameter_file = get_config_value(config, "parameters_file", DEFAULT_PARAMETERS_FILE)
+        if backend == "run049" and Path(parameter_file).name == DEFAULT_PARAMETERS_FILE:
+            parameter_file = "cliff_prediction_parameters_run049.json"
+        parameter_path = artifact_path(parameter_file)
         parameters = load_parameters(str(parameter_path))
     model_cell_size_m = float(model_bundle.get("grid_m", 100.0))
     if bool(get_config_value(config, "require_100m_grid", False)) and not np.isclose(cell_size_m, model_cell_size_m):
@@ -121,9 +128,9 @@ def predict_cliff_area_fractions(
     else:
         flow_vx = flow_vy = surface_elevation = None
 
-    # Match training eligibility: infer only where debris thickness is finite and positive.
+    # Match training eligibility: infer only where debris thickness is finite and positive (> 0.01m).
     debris = arrays["debris_thickness"]
-    mask = np.isfinite(debris) & (debris > 0)
+    mask = np.isfinite(debris) & (debris > 0.01)
     if glacier_mask is not None:
         mask &= as_2d_array(glacier_mask, "glacier_mask").astype(bool)
     centers = np.argwhere(mask)
@@ -139,7 +146,10 @@ def predict_cliff_area_fractions(
             "categories": CATEGORIES,
         }
 
-    flow_mask = mask if glacier_mask is None else as_2d_array(glacier_mask, "glacier_mask").astype(bool)
+    if backend == "run049":
+        flow_mask = np.isfinite(arrays["dStress"]) | np.isfinite(arrays["velocity_Millan2022"])
+    else:
+        flow_mask = mask if glacier_mask is None else as_2d_array(glacier_mask, "glacier_mask").astype(bool)
     if backend in CATEGORY_SPECIFIC_BACKENDS:
         features = assemble_category_features(
             arrays, centers, flow_vx, flow_vy, surface_elevation, flow_mask,
@@ -154,10 +164,15 @@ def predict_cliff_area_fractions(
         )
         if features.shape[1] != len(model_bundle["feature_names"]):
             raise ValueError("IGM feature construction does not match the selected model feature count")
-    calibrate_default = requires_upstream and backend not in CATEGORY_SPECIFIC_BACKENDS
+    calibrate_default = requires_upstream and (
+        backend not in CATEGORY_SPECIFIC_BACKENDS
+        or (backend == "run049" and "probability_calibrators" in parameters)
+    )
     calibrate = bool(get_config_value(config, "probability_calibration", calibrate_default))
-    if backend in CATEGORY_SPECIFIC_BACKENDS and calibrate:
+    if backend in ("run039", "run041") and calibrate:
         raise ValueError(f"{backend} has no backend-specific probability calibrator; set probability_calibration=false")
+    if calibrate and "probability_calibrators" not in parameters:
+        raise ValueError(f"{backend} has no probability calibrators; set probability_calibration=false")
     raw, calibrated = predict_probabilities(
         features,
         model_bundle,

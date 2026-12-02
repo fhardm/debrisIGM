@@ -3,3 +3,13 @@ update_freq: 1
 file: smb_simple_param.txt
 array: []
 solar_elevation: 60.0
+ela_forcing:
+  type: array
+  function: sinusoidal
+  expression: ""
+  parameters: {}
+  mean_m: 4800.0
+  amplitude_m: 200.0
+  period_years: 1000.0
+  phase_rad: 0.0
+  time_origin_years: 0.0

@@ -242,28 +242,31 @@ def odd_window(width_m, cell_size_m):
 def window_features(stack, centers, size):
     """Return centre values and finite-neighbour mean/std for each layer."""
     n_layers = stack.shape[0]
-    area = size * size
     center_values = np.stack([layer[centers[:, 0], centers[:, 1]] for layer in stack], axis=1)
     neighbor_means = np.full(center_values.shape, np.nan, dtype=np.float32)
     neighbor_stds = np.full(center_values.shape, np.nan, dtype=np.float32)
-    for index in range(n_layers):
-        layer = stack[index]
-        valid = np.isfinite(layer)
-        values = np.where(valid, layer, 0.0)
-        sum_all = uniform_filter(values, size=size, mode="constant", cval=0.0) * area
-        square_sum_all = uniform_filter(values**2, size=size, mode="constant", cval=0.0) * area
-        count_all = uniform_filter(valid.astype(np.float32), size=size, mode="constant", cval=0.0) * area
-        center = layer[centers[:, 0], centers[:, 1]]
-        center_valid = np.isfinite(center)
-        rows, cols = centers[:, 0], centers[:, 1]
-        # The training summaries exclude the center; it is a separate feature column.
-        total = sum_all[rows, cols] - np.where(center_valid, center, 0.0)
-        square_total = square_sum_all[rows, cols] - np.where(center_valid, center**2, 0.0)
-        count = count_all[rows, cols] - center_valid.astype(np.float32)
-        mean = np.divide(total, count, out=np.full(len(centers), np.nan), where=count > 0)
-        variance = np.divide(square_total, count, out=np.full(len(centers), np.nan), where=count > 0) - mean**2
-        neighbor_means[:, index] = mean
-        neighbor_stds[:, index] = np.sqrt(np.maximum(variance, 0.0))
+    pad = size // 2
+    padded = np.pad(stack, ((0, 0), (pad, pad), (pad, pad)), mode="constant", constant_values=np.nan)
+    for start in range(0, len(centers), 2048):
+        stop = min(start + 2048, len(centers))
+        chunk = centers[start:stop]
+        windows = np.stack([
+            padded[:, row:row + size, col:col + size].reshape(-1)
+            for row, col in chunk
+        ]).astype(np.float32)
+        windows = windows.reshape(len(chunk), n_layers, size**2)
+        center = windows[:, :, size**2 // 2]
+        neighbors = windows.copy()
+        neighbors[:, :, size**2 // 2] = np.nan
+        valid = np.isfinite(neighbors)
+        count = valid.sum(axis=2)
+        total = np.nansum(neighbors, axis=2)
+        mean = np.divide(total, count, out=np.full(total.shape, np.nan, dtype=np.float32), where=count > 0)
+        square_total = np.nansum(neighbors**2, axis=2)
+        variance = np.divide(square_total, count, out=np.full(total.shape, np.nan, dtype=np.float32),
+                             where=count > 0) - mean**2
+        neighbor_means[start:stop] = mean
+        neighbor_stds[start:stop] = np.sqrt(np.maximum(variance, 0.0))
     return center_values, neighbor_means, neighbor_stds
 
 
@@ -293,14 +296,17 @@ def flow_directions(flow_vx, flow_vy, surface_elevation, glacier_mask, cell_size
         vy = normalized_gaussian(flow_vy, glacier_mask, velocity_sigma)
         speed = np.hypot(vx, vy)
         # Convert projected east/north velocity into the raster's column/row directions.
-        col_component = vx * x_axis_sign
-        row_component = vy * y_axis_sign
+        downstream_col, downstream_row = vx * x_axis_sign, vy * y_axis_sign
         moving = np.isfinite(speed) & (speed >= min_speed)
     else:
         moving = np.zeros(glacier_mask.shape, dtype=bool)
-        col_component = np.zeros(glacier_mask.shape, dtype=np.float32)
-        row_component = np.zeros(glacier_mask.shape, dtype=np.float32)
+        speed = np.zeros(glacier_mask.shape, dtype=np.float32)
+        downstream_col = np.zeros(glacier_mask.shape, dtype=np.float32)
+        downstream_row = np.zeros(glacier_mask.shape, dtype=np.float32)
 
+    slope_col = np.zeros(glacier_mask.shape, dtype=np.float32)
+    slope_row = np.zeros(glacier_mask.shape, dtype=np.float32)
+    slope_norm = np.ones(glacier_mask.shape, dtype=np.float32)
     if surface_elevation is None and np.any(~moving & glacier_mask):
         raise ValueError("Surface elevation is needed for slope fallback where flow speed is missing/slow")
     if surface_elevation is not None and np.any(~moving & glacier_mask):
@@ -308,30 +314,26 @@ def flow_directions(flow_vx, flow_vy, surface_elevation, glacier_mask, cell_size
         finite = np.isfinite(dem)
         if not finite.any():
             raise ValueError("Surface elevation has no finite values on the glacier mask")
-        filled = np.where(finite, dem, np.nanmedian(dem[finite]))
+        filled = np.where(finite, dem, np.nanmean(dem))
         grad_row, grad_col = np.gradient(filled)
         slope_col, slope_row = -grad_col, -grad_row
         slope_norm = np.hypot(slope_col, slope_row)
-        use_slope = ~moving
-        col_component[use_slope] = slope_col[use_slope] / np.maximum(slope_norm[use_slope], 1e-12)
-        row_component[use_slope] = slope_row[use_slope] / np.maximum(slope_norm[use_slope], 1e-12)
 
-    norm = np.hypot(col_component, row_component)
-    valid = glacier_mask & np.isfinite(norm) & (norm > 0)
-    direction_col = np.full(glacier_mask.shape, np.nan, dtype=np.float32)
-    direction_row = np.full(glacier_mask.shape, np.nan, dtype=np.float32)
-    direction_col[valid] = col_component[valid] / norm[valid]
-    direction_row[valid] = row_component[valid] / norm[valid]
-    return direction_col, direction_row
+    col = np.where(moving, downstream_col / np.where(speed > 0, speed, 1),
+                   slope_col / np.where(slope_norm > 0, slope_norm, 1))
+    row = np.where(moving, downstream_row / np.where(speed > 0, speed, 1),
+                   slope_row / np.where(slope_norm > 0, slope_norm, 1))
+    valid = glacier_mask & np.isfinite(col) & np.isfinite(row)
+    return np.where(valid, col, np.nan).astype(np.float32), np.where(valid, row, np.nan).astype(np.float32)
 
 
 def trace_upstream(direction_col, direction_row, centers, max_distance_m, cell_size_m, step_m):
     """Integrate backward along surface velocity, using a midpoint step for each sample."""
     steps = int(np.ceil(max_distance_m / step_m))
     step_cells = step_m / cell_size_m
-    rows = np.full((len(centers), steps + 1), np.nan, dtype=np.float32)
+    rows = np.full((len(centers), steps + 1), np.nan, dtype=np.float64)
     cols = np.full_like(rows, np.nan)
-    row, col = centers[:, 0].astype(np.float32), centers[:, 1].astype(np.float32)
+    row, col = centers[:, 0].astype(float), centers[:, 1].astype(float)
     rows[:, 0], cols[:, 0] = row, col
     for index in range(1, steps + 1):
         dc = bilinear_sample(direction_col, row, col)
@@ -343,6 +345,27 @@ def trace_upstream(direction_col, direction_row, centers, max_distance_m, cell_s
         dr = bilinear_sample(direction_row, middle_row, middle_col)
         row = row - step_cells * dr
         col = col - step_cells * dc
+        rows[:, index], cols[:, index] = row, col
+    return rows, cols
+
+
+def trace_downstream(direction_col, direction_row, centers, max_distance_m, cell_size_m, step_m):
+    """Integrate forward along surface velocity with midpoint steps."""
+    steps = int(np.ceil(max_distance_m / step_m))
+    step_cells = step_m / cell_size_m
+    rows = np.full((len(centers), steps + 1), np.nan, dtype=np.float64)
+    cols = np.full_like(rows, np.nan)
+    row, col = centers[:, 0].astype(float), centers[:, 1].astype(float)
+    rows[:, 0], cols[:, 0] = row, col
+    for index in range(1, steps + 1):
+        dc = bilinear_sample(direction_col, row, col)
+        dr = bilinear_sample(direction_row, row, col)
+        middle_row = row + 0.5 * step_cells * dr
+        middle_col = col + 0.5 * step_cells * dc
+        dc = bilinear_sample(direction_col, middle_row, middle_col)
+        dr = bilinear_sample(direction_row, middle_row, middle_col)
+        row = row + step_cells * dr
+        col = col + step_cells * dc
         rows[:, index], cols[:, index] = row, col
     return rows, cols
 
@@ -389,6 +412,28 @@ def upstream_features(stack, centers, flow_vx, flow_vy, surface_elevation, glaci
     distances = np.arange(1, sample_rows.shape[1] + 1) * step_m
     columns = []
     # Run-015 expects four summaries per predictor at each of its three fixed distances.
+    for layer in stack:
+        center = layer[centers[:, 0], centers[:, 1]]
+        samples = bilinear_sample(layer, sample_rows, sample_cols)
+        for distance in DISTANCES_M:
+            count = int(round(distance / step_m))
+            mean, minimum, maximum, trend = path_stats(center, samples[:, :count], distances[:count])
+            columns.extend((mean, minimum, maximum, trend))
+    return np.stack(columns, axis=1).astype(np.float32)
+
+
+def downstream_features(stack, centers, flow_vx, flow_vy, surface_elevation, glacier_mask,
+                        cell_size_m, x_axis_sign, y_axis_sign, options):
+    direction_col, direction_row = flow_directions(
+        flow_vx, flow_vy, surface_elevation, glacier_mask, cell_size_m,
+        x_axis_sign, y_axis_sign, options,
+    )
+    step_m = float(get_config_value(options, "flowline_step_m", 50.0))
+    rows, cols = trace_downstream(direction_col, direction_row, centers, max(DISTANCES_M),
+                                  cell_size_m, step_m)
+    sample_rows, sample_cols = rows[:, 1:], cols[:, 1:]
+    distances = np.arange(1, sample_rows.shape[1] + 1) * step_m
+    columns = []
     for layer in stack:
         center = layer[centers[:, 0], centers[:, 1]]
         samples = bilinear_sample(layer, sample_rows, sample_cols)
@@ -454,6 +499,8 @@ def assemble_category_features(predictor_arrays, centers, flow_vx, flow_vy, surf
     """Build each category's saved window/predictor schema, with optional upstream blocks."""
     features_by_category = {}
     upstream_cache = {}
+    downstream_cache = {}
+    window_cache = {}
     for category in CATEGORIES:
         entry = model_bundle["models"][category]
         predictor_names = tuple(entry.get("predictors", PREDICTORS))
@@ -467,7 +514,10 @@ def assemble_category_features(predictor_arrays, centers, flow_vx, flow_vy, surf
 
         local_blocks = []
         for index, size in enumerate(windows):
-            center, mean, std = window_features(stack, centers, int(size))
+            cache_key = (predictor_names, int(size))
+            if cache_key not in window_cache:
+                window_cache[cache_key] = window_features(stack, centers, int(size))
+            center, mean, std = window_cache[cache_key]
             local_blocks.append(np.concatenate([center, mean, std], axis=1)
                                 if index == 0 else np.concatenate([mean, std], axis=1))
         category_features = np.concatenate(local_blocks, axis=1)
@@ -484,6 +534,19 @@ def assemble_category_features(predictor_arrays, centers, flow_vx, flow_vy, surf
                     cell_size_m, x_axis_sign, y_axis_sign, options,
                 )
             category_features = np.concatenate([category_features, upstream_cache[cache_key]], axis=1)
+
+        include_downstream = bool(entry.get(
+            "include_downstream",
+            model_bundle.get("include_downstream_by_category", {}).get(category, False),
+        ))
+        if include_downstream:
+            cache_key = predictor_names
+            if cache_key not in downstream_cache:
+                downstream_cache[cache_key] = downstream_features(
+                    stack, centers, flow_vx, flow_vy, surface_elevation, glacier_mask,
+                    cell_size_m, x_axis_sign, y_axis_sign, options,
+                )
+            category_features = np.concatenate([category_features, downstream_cache[cache_key]], axis=1)
 
         expected_width = len(entry["imputation_medians"])
         if category_features.shape[1] != expected_width:
