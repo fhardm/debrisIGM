@@ -37,7 +37,7 @@ core:
     
 inputs:
   load_ncdf:
-    input_file: input_Satopanth_50m_Rosier_v2.nc
+    input_file: satopanth_poolA_A40_geometry_50m.nc
     icemask_include: true
     icemask_shapefile: icemask_Satopanth.shp # change this to a path in your directory
     icemask_invert: true
