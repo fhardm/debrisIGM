@@ -34,13 +34,17 @@ from cliff_utils import (
 
 __all__ = ("predict_cliff_area_fractions", "predict_from_state")
 
-CATEGORY_SPECIFIC_BACKENDS = frozenset(("run039", "run041", "run049"))
+CATEGORY_SPECIFIC_BACKENDS = frozenset(("run039", "run041", "run049", "run054"))
 
 
 def _configured_backend(config, model_bundle=None):
     model_file = Path(get_config_value(config, "model_file", None) or DEFAULT_MODEL_FILE).name
     if model_file == "cliff_type_models.joblib":
         return "legacy_three_predictor"
+    if model_bundle is not None and str(model_bundle.get("model_run", "")) == "054":
+        return "run054"
+    if model_bundle is None and "run054" in model_file:
+        return "run054"
     if model_bundle is not None and "include_downstream_by_category" in model_bundle:
         return "run049"
     if "run049" in model_file:
@@ -94,6 +98,8 @@ def predict_cliff_area_fractions(
         parameter_file = get_config_value(config, "parameters_file", DEFAULT_PARAMETERS_FILE)
         if backend == "run049" and Path(parameter_file).name == DEFAULT_PARAMETERS_FILE:
             parameter_file = "cliff_prediction_parameters_run049.json"
+        if backend == "run054" and Path(parameter_file).name == DEFAULT_PARAMETERS_FILE:
+            parameter_file = "cliff_prediction_parameters_run054.json"
         parameter_path = artifact_path(parameter_file)
         parameters = load_parameters(str(parameter_path))
     model_cell_size_m = float(model_bundle.get("grid_m", 100.0))
@@ -168,11 +174,15 @@ def predict_cliff_area_fractions(
         backend not in CATEGORY_SPECIFIC_BACKENDS
         or (backend == "run049" and "probability_calibrators" in parameters)
     )
+    if backend == "run054":
+        calibrate_default = "probability_calibrators" in parameters
     calibrate = bool(get_config_value(config, "probability_calibration", calibrate_default))
     if backend in ("run039", "run041") and calibrate:
         raise ValueError(f"{backend} has no backend-specific probability calibrator; set probability_calibration=false")
     if calibrate and "probability_calibrators" not in parameters:
         raise ValueError(f"{backend} has no probability calibrators; set probability_calibration=false")
+    if backend == "run054" and calibrate and not str(parameters.get("model_run", "")).startswith("054"):
+        raise ValueError("run054 requires its own probability calibrators; select the run-054 parameter file")
     raw, calibrated = predict_probabilities(
         features,
         model_bundle,
