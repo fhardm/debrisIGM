@@ -1,0 +1,8 @@
+rock_density:
+  Type: float
+  Units: kg m-3
+  Description: Density of solid debris; bulk density uses debris_cover.smb.debris_porosity
+min_ice_thickness:
+  Type: float
+  Units: m
+  Description: Minimum ice thickness for applying the loading approximation
