@@ -30,7 +30,10 @@ def initialize(cfg, state):
     state = initialize_seeding(cfg, state)
 
 def update(cfg, state):
-    if state.t.numpy() >= cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay:
+    seeding_start = cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay
+    if cfg.processes.time.save <= cfg.processes.debris_cover.seeding.frequency:
+        seeding_start = state.t.dtype.as_numpy_dtype(seeding_start)
+    if state.t.numpy() >= seeding_start:
         # update the particle tracking by calling the particles function, adapted from module particles.py
         state = deb_particles(cfg, state)
         # update debris thickness based on particle count in grid cells (at every SMB update time step)

@@ -59,13 +59,14 @@ processes:
   time:
     start: 1300.0
     end: 2300.0
-    save: 10.0
+    save: 1.0
   avalanche:
     update_freq: 1
     angleOfRepose: 45.0
 outputs:
   write_ncdf:
     output_file: output.nc
+    save: 10.0
     vars_to_save:
       - topg
       - usurf

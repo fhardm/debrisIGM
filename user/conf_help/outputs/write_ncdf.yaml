@@ -1,12 +1,12 @@
-write_ncdf:
-  output_file: output.nc
-  vars_to_save:
-    - topg
-    - usurf
-    - thk
-    - smb
-    - velbar_mag
-    - velsurf_mag
-    - uvelsurf
-    - vvelsurf
-    - wvelsurf
+output_file:
+  Type: string
+  Units: "-"
+  Description: NetCDF output file.
+save:
+  Type: float
+  Units: years
+  Description: Output interval from the simulation start, independent of time.save.
+vars_to_save:
+  Type: list
+  Units: "-"
+  Description: Variables to save in the NetCDF file.

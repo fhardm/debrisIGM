@@ -6,6 +6,7 @@ defaults:
   - /user/conf/processes@processes.smb_aspect: smb_aspect
   - /user/conf/outputs@outputs.plot_debris: plot_debris
   - /user/conf/outputs@outputs.write_debris: write_debris
+  - /user/conf/outputs@outputs.write_ncdf: write_ncdf
 
   - override /inputs:
      - load_ncdf
@@ -61,7 +62,7 @@ processes:
   time:
     start: 1000.0
     end: 3000.0
-    save: 10.0
+    save: 1.0
   avalanche:
     update_freq: 1
     angleOfRepose: 45.0
@@ -95,6 +96,7 @@ processes:
 outputs:
   write_ncdf:
     output_file: output.nc
+    save: 10.0
     vars_to_save:
       - topg
       - usurf

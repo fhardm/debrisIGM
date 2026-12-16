@@ -12,7 +12,9 @@ seeding:
   frequency:
     Type: int
     Units: years
-    Description: Frequency of seeding
+    Description: Seeding interval. When time.save is no greater than this interval, seed
+      at or after start + delay and each subsequent scheduled interval. Otherwise
+      retain the nearest-interval rounding behavior.
   density:
     Type: list
     Units: mm per year

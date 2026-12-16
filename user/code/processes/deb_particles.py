@@ -25,15 +25,35 @@ def deb_particles(cfg, state):
     if hasattr(state, "logger"):
         state.logger.info("Update particle tracking at time : " + str(state.t.numpy()))
         
-    t_rounded = round(state.t.numpy() / cfg.processes.debris_cover.seeding.frequency) * cfg.processes.debris_cover.seeding.frequency
-    if (t_rounded - state.tlast_seeding) >= cfg.processes.debris_cover.seeding.frequency:
+    current_time = state.t.numpy()
+    frequency = cfg.processes.debris_cover.seeding.frequency
+    scheduled_seeding = cfg.processes.time.save <= frequency
+    if scheduled_seeding:
+        seeding_start = cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay
+        next_time = state.t.dtype.as_numpy_dtype(
+            seeding_start + state.seeding_next_index * frequency
+        )
+        should_seed = current_time >= next_time
+    else:
+        t_rounded = round(current_time / frequency) * frequency
+        should_seed = (t_rounded - state.tlast_seeding) >= frequency
+
+    if should_seed:
         seeding_particles(cfg, state)
 
         # merge the new seeding points with the former ones
         for key in state.particle_attributes:
             state.particle[key] = tf.concat([state.particle[key], state.nparticle[key]], axis=-1)
 
-        state.tlast_seeding = t_rounded
+        if scheduled_seeding:
+            state.tlast_seeding = current_time
+            while next_time <= current_time:
+                state.seeding_next_index += 1
+                next_time = state.t.dtype.as_numpy_dtype(
+                    seeding_start + state.seeding_next_index * frequency
+                )
+        else:
+            state.tlast_seeding = t_rounded
 
     if (tf.shape(state.particle["x"])[0] > 0) & (state.it >= 0):
         state.tcomp_particles.append(time.time())

@@ -50,6 +50,8 @@ def initialize_seeding(cfg, state):
         state.cliff_smb_effect = tf.Variable(tf.zeros_like(state.usurf, dtype=tf.float32))
     
     state.tlast_seeding = -1.0e5000
+    if cfg.processes.time.save <= cfg.processes.debris_cover.seeding.frequency:
+        state.seeding_next_index = 0
     state.tcomp_particles = []
     state.particle_counter = tf.Variable([0], dtype=tf.float64)
     state.volume_per_particle = tf.Variable(tf.zeros_like(state.usurf, dtype=tf.float32))
