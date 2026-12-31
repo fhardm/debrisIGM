@@ -12,6 +12,7 @@ from deb_seeding import seeding_particles
 from debrisIGM_utils import aggregate_immobile_particles
 from debrisIGM_utils import moraine_builder
 from deb_processes import lateral_diffusion, lateral_diffusion_fixed
+from math_utils.interpolate_particles_tf import interpolate_particles_2d_tf
 
 
 def deb_particles(cfg, state):
@@ -20,7 +21,7 @@ def deb_particles(cfg, state):
     elif cfg.processes.debris_cover.tracking.library == "cupy":
         from igm.processes.particles.utils_cupy import interpolate_particles_2d       
     elif cfg.processes.debris_cover.tracking.library == "tensorflow":
-        from igm.processes.particles.utils_tf import interpolate_particles_2d
+        interpolate_particles_2d = interpolate_particles_2d_tf
        
     if hasattr(state, "logger"):
         state.logger.info("Update particle tracking at time : " + str(state.t.numpy()))

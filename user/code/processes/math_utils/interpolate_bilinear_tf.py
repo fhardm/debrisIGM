@@ -5,16 +5,23 @@ def interpolate_bilinear_tf(
     query_points: tf.Tensor,
     indexing: str = "ij",
 ) -> tf.Tensor:
-    grid = tf.convert_to_tensor(grid)
-    query_points = tf.cast(tf.convert_to_tensor(query_points), grid.dtype)
-    return _interpolate_bilinear_tf(grid, query_points, indexing)
+    if indexing != "ij":
+        raise ValueError("Only indexing='ij' is supported")
+
+    grid = tf.cast(tf.convert_to_tensor(grid), tf.float32)
+    query_points = tf.cast(tf.convert_to_tensor(query_points), tf.float32)
+    return _interpolate_bilinear_tf(grid, query_points)
 
 
-@tf.function(reduce_retracing=True)
+@tf.function(
+    input_signature=[
+        tf.TensorSpec(shape=[None, None, None, None], dtype=tf.float32),
+        tf.TensorSpec(shape=[None, None, 2], dtype=tf.float32),
+    ]
+)
 def _interpolate_bilinear_tf(
     grid: tf.Tensor,
     query_points: tf.Tensor,
-    indexing: str = "ij",
 ) -> tf.Tensor:
     """
 
@@ -66,7 +73,7 @@ def _interpolate_bilinear_tf(
         alphas = []
         floors = []
         ceils = []
-        index_order = [0, 1] if indexing == "ij" else [1, 0]
+        index_order = [0, 1]
         unstacked_query_points = tf.unstack(query_points, axis=2, num=2)
 
         for i, dim in enumerate(index_order):

@@ -194,21 +194,21 @@ def lateral_diffusion(cfg, state):
     filtered_particle_x = tf.boolean_mask(state.particle["x"], mask)
     filtered_particle_y = tf.boolean_mask(state.particle["y"], mask)
     
-    # Resample state.usurf to double the resolution
-    high_res_usurf = tf.image.resize(
-        tf.expand_dims(tf.expand_dims(state.usurf, axis=0), axis=-1),
+    # Resample the ice and debris surface to double the resolution
+    high_res_surface = tf.image.resize(
+        tf.expand_dims(tf.expand_dims(state.usurf + state.debthick, axis=0), axis=-1),
         size=(tf.shape(state.usurf)[0] * 2, tf.shape(state.usurf)[1] * 2),
         method="bilinear",
     )[0, :, :, 0]
 
-    dzdx, dzdy = compute_gradient_tf(high_res_usurf, state.dx/2, state.dx/2)
+    dzdx, dzdy = compute_gradient_tf(high_res_surface, state.dx/2, state.dx/2)
     
     high_res_slope = tf.atan(tf.sqrt(dzdx**2 + dzdy**2))
     high_res_aspect = -tf.atan2(dzdx, -dzdy)
     
     # Interpolate slope and aspect at the filtered positions
-    i = filtered_particle_x / state.dx
-    j = filtered_particle_y / state.dx
+    i = filtered_particle_x / (state.dx / 2)
+    j = filtered_particle_y / (state.dx / 2)
     indices = tf.expand_dims(
         tf.concat(
             [tf.expand_dims(j, axis=-1), tf.expand_dims(i, axis=-1)], axis=-1
@@ -217,12 +217,11 @@ def lateral_diffusion(cfg, state):
     )
     
     if cfg.processes.debris_cover.tracking.library == "cuda":
-        filtered_slope = interpolate_2d_cuda(state.slope_rad, indices)
-        # filtered_aspect = interpolate_2d_cuda(high_res_aspect, indices)
-        filtered_aspect = interpolate_2d_cuda(state.aspect_rad, indices)
+        filtered_slope = interpolate_2d_cuda(high_res_slope, indices)
+        filtered_aspect = interpolate_2d_cuda(high_res_aspect, indices)
     else:
         filtered_slope = interpolate_bilinear_tf(
-            tf.expand_dims(tf.expand_dims(state.slope_rad, axis=0), axis=-1),
+            tf.expand_dims(tf.expand_dims(high_res_slope, axis=0), axis=-1),
             indices,
             indexing="ij",
         )[0, :, 0]
@@ -261,14 +260,14 @@ def lateral_diffusion_fixed(cfg, state):
     
     x_size = tf.cast(tf.math.round(tf.cast(tf.shape(state.usurf)[0], tf.float32) * state.dx / fixed_res), tf.int32)
     y_size = tf.cast(tf.math.round(tf.cast(tf.shape(state.usurf)[1], tf.float32) * state.dx / fixed_res), tf.int32)    
-    # Resample state.usurf to fixed resolution
-    usurf_fixed = tf.image.resize(
-        tf.expand_dims(tf.expand_dims(state.usurf, axis=0), axis=-1),
+    # Resample the ice and debris surface to fixed resolution
+    surface_fixed = tf.image.resize(
+        tf.expand_dims(tf.expand_dims(state.usurf + state.debthick, axis=0), axis=-1),
         size=(x_size, y_size),
         method="bilinear",
     )[0, :, :, 0]
 
-    dzdx, dzdy = compute_gradient_tf(usurf_fixed, fixed_res, fixed_res)
+    dzdx, dzdy = compute_gradient_tf(surface_fixed, fixed_res, fixed_res)
     
     slope_fixed = tf.atan(tf.sqrt(dzdx**2 + dzdy**2))
     aspect_fixed = -tf.atan2(dzdx, -dzdy)
