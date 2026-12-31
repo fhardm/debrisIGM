@@ -37,9 +37,9 @@ core:
     
 inputs:
   load_ncdf:
-    input_file: input_Zmutt_50m_new.nc
+    input_file: input/input_Zmutt_50m_new.nc
     icemask_include: true
-    icemask_shapefile: icemask_Zmutt.shp # change this to a path in your directory
+    icemask_shapefile: icemask/icemask_Zmutt.shp # change this to a path in your directory
     icemask_invert: true
     crop: true
     xmin: 389000
@@ -72,7 +72,7 @@ processes:
   debris_cover:
     seeding:
       type: both
-      area_file: /home/florian/debrisIGM/data/contr_area_divided_3d_UTM32.shp
+      area_file: debrismask/contr_area_divided_3d_UTM32.shp
       delay: 100
       frequency: 1
       density:

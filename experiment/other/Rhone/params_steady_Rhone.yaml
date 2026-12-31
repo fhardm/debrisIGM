@@ -37,7 +37,7 @@ core:
     
 inputs:
   load_ncdf:
-    input_file: input_Rhone_50m_Millan.nc
+    input_file: input/input_Rhone_50m_Millan.nc
 
 processes:
   iceflow:

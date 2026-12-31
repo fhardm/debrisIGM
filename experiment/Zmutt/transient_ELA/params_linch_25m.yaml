@@ -37,9 +37,9 @@ core:
     
 inputs:
   load_ncdf:
-    input_file: input_Zmutt_25m.nc
+    input_file: input/input_Zmutt_25m_coarse_smooth.nc
     icemask_include: true
-    icemask_shapefile: icemask_Zmutt.shp # change this to a path in your directory
+    icemask_shapefile: icemask/icemask_Zmutt.shp # change this to a path in your directory
     icemask_invert: true
     crop: true
     xmin: 389000
