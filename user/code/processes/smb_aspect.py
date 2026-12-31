@@ -3,6 +3,7 @@
 # Copyright (C) 2021-2023 Andreas Henz and Guillaume Jouvet (andreas.henz@geo.uzh.ch)
 # Published under the GNU GPL (Version 3), check at the LICENSE file
 
+import ast
 import numpy as np
 from matplotlib import pyplot as plt
 import os, sys, shutil
@@ -40,7 +41,11 @@ def initialize(cfg, state):
     state.tcomp_smb_simple = []
     state.tlast_mb = tf.Variable(-1.0e5000)
     state.aspectscaling = tf.constant(1.0)
-    state.ela = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 3], float(cfg.processes.time.start))
+    if _ela_forcing_type(cfg) != "array" and state.smbpar.shape[1] not in (4, 5):
+        raise ValueError(
+            "Function ELA modes expect four SMB columns, or five with an ignored ELA placeholder"
+        )
+    state.ela = _ela_at_time(cfg, state, float(cfg.processes.time.start))
     state.solar_elevation = cfg.processes.smb_aspect.solar_elevation
     # state.angle_to_horizon = calc_angle_to_horizon(state) # geht super lang zum rechnen, weil durch die ganze matrix 100 mal durchgerechnet werden muss..
 
@@ -82,10 +87,10 @@ def update(cfg, state):
         # get the smb parameters at given time t
         gradabl = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 1], state.t)
         gradacc = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 2], state.t)
-        ela = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 3], state.t)
-        maxacc = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 4], state.t)
-        # Andreas added to make ela avialable for ncdf_ts:
-        state.ela = tf.constant(ela)
+        ela = _ela_at_time(cfg, state, state.t)
+        maxacc_column = state.smbpar.shape[1] - 1 if _ela_forcing_type(cfg) != "array" else 4
+        maxacc = interp1d_tf(state.smbpar[:, 0], state.smbpar[:, maxacc_column], state.t)
+        state.ela = tf.cast(ela, state.usurf.dtype)
         
         # =================== Method 2 ===========================
         # this is a summation approach, correction directly of ELA value + and -
@@ -116,6 +121,128 @@ def finalize(cfg, state):
     pass
 
 # =================== Helper functions ==================================
+
+def _ela_forcing_type(cfg):
+    forcing = getattr(cfg.processes.smb_aspect, "ela_forcing", None)
+    forcing_type = getattr(forcing, "type", "array") if forcing is not None else "array"
+    return "expression" if forcing_type == "sinusoidal" else forcing_type
+
+
+def _ela_expression_function(cfg):
+    forcing = cfg.processes.smb_aspect.ela_forcing
+    if getattr(forcing, "type", None) == "sinusoidal":
+        return "sinusoidal"
+    return getattr(forcing, "function", "custom")
+
+
+_ELA_FUNCTIONS = {
+    "sin": tf.sin,
+    "cos": tf.cos,
+    "tan": tf.tan,
+    "exp": tf.exp,
+    "log": tf.math.log,
+    "sqrt": tf.sqrt,
+    "abs": tf.abs,
+    "minimum": tf.minimum,
+    "maximum": tf.maximum,
+    "where": tf.where,
+    "clip": tf.clip_by_value,
+}
+
+
+def _ela_from_expression(cfg, time_value, dtype):
+    forcing = cfg.processes.smb_aspect.ela_forcing
+    expression = getattr(forcing, "expression", None)
+    if not expression:
+        raise ValueError("ela_forcing.expression is required for expression mode")
+
+    environment = {"t": tf.cast(time_value, dtype), "pi": tf.constant(np.pi, dtype=dtype)}
+    for name, value in getattr(forcing, "parameters", {}).items():
+        if not isinstance(name, str) or not name.isidentifier() or name in environment or name in _ELA_FUNCTIONS:
+            raise ValueError(f"Invalid ELA expression parameter name: {name}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"ELA expression parameter {name} must be numeric")
+        environment[name] = tf.cast(value, dtype)
+
+    try:
+        expression_tree = ast.parse(expression, mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"Invalid ELA expression: {error.msg}") from error
+
+    binary_operators = {
+        ast.Add: tf.add,
+        ast.Sub: tf.subtract,
+        ast.Mult: tf.multiply,
+        ast.Div: tf.divide,
+        ast.Pow: tf.pow,
+        ast.Mod: tf.math.floormod,
+    }
+    comparison_operators = {
+        ast.Lt: tf.less,
+        ast.LtE: tf.less_equal,
+        ast.Gt: tf.greater,
+        ast.GtE: tf.greater_equal,
+        ast.Eq: tf.equal,
+        ast.NotEq: tf.not_equal,
+    }
+
+    def evaluate(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return tf.constant(node.value, dtype=dtype)
+        if isinstance(node, ast.Name) and node.id in environment:
+            return environment[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in binary_operators:
+            return binary_operators[type(node.op)](evaluate(node.left), evaluate(node.right))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            return value if isinstance(node.op, ast.UAdd) else tf.negative(value)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            operation = comparison_operators.get(type(node.ops[0]))
+            if operation is not None:
+                return operation(evaluate(node.left), evaluate(node.comparators[0]))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            function = _ELA_FUNCTIONS.get(node.func.id)
+            if function is not None:
+                return function(*(evaluate(argument) for argument in node.args))
+        raise ValueError(f"Unsupported syntax in ELA expression: {ast.dump(node, include_attributes=False)}")
+
+    return tf.cast(evaluate(expression_tree.body), dtype)
+
+
+def _ela_at_time(cfg, state, time_value):
+    forcing_type = _ela_forcing_type(cfg)
+    if forcing_type == "array":
+        return interp1d_tf(state.smbpar[:, 0], state.smbpar[:, 3], time_value)
+    if forcing_type != "expression":
+        raise ValueError("ela_forcing.type must be 'array' or 'expression'")
+
+    forcing = cfg.processes.smb_aspect.ela_forcing
+    if state.smbpar.shape[1] not in (4, 5):
+        raise ValueError(
+            "Function ELA modes expect four SMB columns, or five with an ignored ELA placeholder"
+        )
+    dtype = state.usurf.dtype
+    function_type = _ela_expression_function(cfg)
+    if function_type == "custom":
+        return _ela_from_expression(cfg, time_value, dtype)
+    if function_type != "sinusoidal":
+        raise ValueError("ela_forcing.function must be 'sinusoidal' or 'custom'")
+
+    period = float(forcing.period_years)
+    amplitude = float(forcing.amplitude_m)
+    if period <= 0:
+        raise ValueError("ela_forcing.period_years must be positive")
+    if amplitude < 0:
+        raise ValueError("ela_forcing.amplitude_m must be non-negative")
+
+    time_value = tf.cast(time_value, dtype)
+    mean = tf.cast(forcing.mean_m, dtype)
+    amplitude = tf.cast(amplitude, dtype)
+    phase = tf.cast(forcing.phase_rad, dtype)
+    origin = tf.cast(forcing.time_origin_years, dtype)
+    angle = 2.0 * np.pi * (time_value - origin) / period + phase
+    return mean + amplitude * tf.sin(angle)
+
 def correct_ela_for_aspect(state,ela):
     include_topography = False # option to include topography shading, but not fully tested and implemented yet.. (Feb 2025)
     # The suns position:

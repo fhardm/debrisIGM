@@ -9,9 +9,10 @@ import time
 from igm.processes.particles.utils import get_weights_lagrange, get_weights_legendre
 
 from deb_seeding import seeding_particles
-from utils import aggregate_immobile_particles
-from utils import moraine_builder
+from debrisIGM_utils import aggregate_immobile_particles
+from debrisIGM_utils import moraine_builder
 from deb_processes import lateral_diffusion, lateral_diffusion_fixed
+from math_utils.interpolate_particles_tf import interpolate_particles_2d_tf
 
 
 def deb_particles(cfg, state):
@@ -20,20 +21,40 @@ def deb_particles(cfg, state):
     elif cfg.processes.debris_cover.tracking.library == "cupy":
         from igm.processes.particles.utils_cupy import interpolate_particles_2d       
     elif cfg.processes.debris_cover.tracking.library == "tensorflow":
-        from igm.processes.particles.utils_tf import interpolate_particles_2d
+        interpolate_particles_2d = interpolate_particles_2d_tf
        
     if hasattr(state, "logger"):
         state.logger.info("Update particle tracking at time : " + str(state.t.numpy()))
         
-    t_rounded = round(state.t.numpy() / cfg.processes.debris_cover.seeding.frequency) * cfg.processes.debris_cover.seeding.frequency
-    if (t_rounded - state.tlast_seeding) >= cfg.processes.debris_cover.seeding.frequency:
+    current_time = state.t.numpy()
+    frequency = cfg.processes.debris_cover.seeding.frequency
+    scheduled_seeding = cfg.processes.time.save <= frequency
+    if scheduled_seeding:
+        seeding_start = cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay
+        next_time = state.t.dtype.as_numpy_dtype(
+            seeding_start + state.seeding_next_index * frequency
+        )
+        should_seed = current_time >= next_time
+    else:
+        t_rounded = round(current_time / frequency) * frequency
+        should_seed = (t_rounded - state.tlast_seeding) >= frequency
+
+    if should_seed:
         seeding_particles(cfg, state)
 
         # merge the new seeding points with the former ones
         for key in state.particle_attributes:
             state.particle[key] = tf.concat([state.particle[key], state.nparticle[key]], axis=-1)
 
-        state.tlast_seeding = t_rounded
+        if scheduled_seeding:
+            state.tlast_seeding = current_time
+            while next_time <= current_time:
+                state.seeding_next_index += 1
+                next_time = state.t.dtype.as_numpy_dtype(
+                    seeding_start + state.seeding_next_index * frequency
+                )
+        else:
+            state.tlast_seeding = t_rounded
 
     if (tf.shape(state.particle["x"])[0] > 0) & (state.it >= 0):
         state.tcomp_particles.append(time.time())
@@ -55,13 +76,13 @@ def deb_particles(cfg, state):
                     interpolate_particles_2d(state.U, state.V, WW, state.smb, state.thk, state.topg, indices)
 
         
-        if cfg.processes.iceflow.numerics.vert_basis in ["Lagrange","SIA"]:
+        if cfg.processes.iceflow.numerics.basis_vertical in ["Lagrange","SIA","molho"]:
             weights = get_weights_lagrange(
                 vert_spacing=cfg.processes.iceflow.numerics.vert_spacing,
                 Nz=cfg.processes.iceflow.numerics.Nz,
                 particle_r=state.particle["r"]
             )
-        elif cfg.processes.iceflow.numerics.vert_basis == "Legendre":
+        elif cfg.processes.iceflow.numerics.basis_vertical == "Legendre":
             weights = get_weights_legendre(state.particle["r"],cfg.processes.iceflow.numerics.Nz)
 
 

@@ -13,7 +13,7 @@ from deb_seeding import initialize_seeding
 from deb_particles import deb_particles
 from deb_smb_feedback import deb_thickness
 from deb_smb_feedback import deb_smb
-from utils import print_info_discrete
+from debrisIGM_utils import print_info_discrete
 from igm.common.utilities.printers import print_info
 
 def initialize(cfg, state):
@@ -30,7 +30,10 @@ def initialize(cfg, state):
     state = initialize_seeding(cfg, state)
 
 def update(cfg, state):
-    if state.t.numpy() >= cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay:
+    seeding_start = cfg.processes.time.start + cfg.processes.debris_cover.seeding.delay
+    if cfg.processes.time.save <= cfg.processes.debris_cover.seeding.frequency:
+        seeding_start = state.t.dtype.as_numpy_dtype(seeding_start)
+    if state.t.numpy() >= seeding_start:
         # update the particle tracking by calling the particles function, adapted from module particles.py
         state = deb_particles(cfg, state)
         # update debris thickness based on particle count in grid cells (at every SMB update time step)

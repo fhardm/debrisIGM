@@ -1,13 +1,13 @@
 # ignore all outputs
 outputs/*
+user/doc/build/
+.vscode/*
 multirun/*
 analysis/*
 experiment/Belvedere/*
-experiment/Satopanth/*
 experiment/oggm_shop/*
 experiment/Zmutt/archive/*
 data/archive/*
 data/Belvedere/*
-data/Satopanth/*
 # ignore certain file types
 *.pyc

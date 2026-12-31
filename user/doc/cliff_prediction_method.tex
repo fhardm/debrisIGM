@@ -1,0 +1,286 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{pdflscape}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\setlist{nosep}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\title{Spatially Correlated Ice-Cliff Prediction in IGM: Run 049}
+\author{Method and IGM User-Process Implementation}
+\date{1 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+\clearpage
+\begin{landscape}
+\section{End-to-End Pipeline}
+\begin{center}
+\begin{tikzpicture}[
+	trainbox/.style={draw=blue!65!black,fill=blue!5,rounded corners=2pt,
+		text width=4.1cm,minimum height=2.35cm,inner sep=5pt,align=left,
+		font=\scriptsize},
+	runbox/.style={draw=green!45!black,fill=green!5,rounded corners=2pt,
+		text width=4.1cm,minimum height=2.35cm,inner sep=5pt,align=left,
+		font=\scriptsize},
+	outputbox/.style={draw=orange!65!black,fill=orange!7,rounded corners=2pt,
+		text width=6.0cm,minimum height=2.25cm,inner sep=5pt,align=left,
+		font=\scriptsize},
+	flow/.style={-{Stealth[length=2mm]},draw=black!70,line width=.7pt},
+	artifact/.style={-{Stealth[length=2mm]},draw=blue!65!black,dashed,line width=.7pt},
+	phase/.style={font=\small\bfseries,anchor=west}
+]
+\node[phase,text=blue!65!black] at (0,13.4) {RUN 049 TRAINING AND CALIBRATION};
+\node[trainbox] (train1) at (2.1,11.8) {
+	\textbf{Training data}\\
+	100 m; 67 glaciers; seeded 50\% cells; $10^{-3}$ presence cutoff.
+};
+\node[trainbox] (train2) at (6.8,11.8) {
+	\textbf{Features}\\
+	3$\times$3 / 11$\times$11 windows; upstream for all; downstream for stream; elevation for pond.
+};
+\node[trainbox] (train3) at (11.5,11.8) {
+	\textbf{Grouped five-fold CV}\\
+	Hold out whole glaciers and generate out-of-fold probabilities.
+};
+\node[trainbox] (train4) at (16.2,11.8) {
+	\textbf{Nested Platt evaluation}\\
+	Fit inner-fold calibrators and evaluate on untouched outer glaciers.
+};
+\node[trainbox] (train5) at (20.9,11.8) {
+	\textbf{Final deployment bundle}\\
+	Forests fit on all 67 glaciers; calibrators fit from OOF predictions.
+};
+\draw[flow] (train1.east) -- (train2.west);
+\draw[flow] (train2.east) -- (train3.west);
+\draw[flow] (train3.east) -- (train4.west);
+\draw[flow] (train4.east) -- (train5.west);
+
+\node[phase,text=green!45!black] at (0,8.5) {IGM INFERENCE};
+\node[runbox] (run1) at (2.1,6.9) {
+	\textbf{IGM state}\\
+	Debris, stress, slope, velocity, and elevation.
+};
+\node[runbox] (run2) at (6.8,6.9) {
+	\textbf{100 m model grid}\\
+	Resample inputs when the native IGM grid differs.
+};
+\node[runbox] (run3) at (11.5,6.9) {
+	\textbf{Run 049 features}\\
+	Build category features and obtain raw forest probabilities.
+};
+\node[runbox] (run4) at (16.2,6.9) {
+	\textbf{Presence sampling}\\
+	Spatial stochastic mode uses calibrated probabilities.
+};
+\node[runbox] (run5) at (20.9,6.9) {
+	\textbf{Fraction sampling}\\
+	Sample category marginals and rescale overfull sums.
+};
+\draw[flow] (run1.east) -- (run2.west);
+\draw[flow] (run2.east) -- (run3.west);
+\draw[flow] (run3.east) -- (run4.west);
+\draw[flow] (run4.east) -- (run5.west);
+\draw[artifact] (train5.south) -- ++(0,-.4) -|
+	node[pos=.25,above,font=\tiny,fill=white,inner sep=1pt]
+	{run-049 model and parameters} (run3.north);
+
+\node[phase,text=orange!65!black] at (0,3.8) {IGM OUTPUT AND DEBRIS-SMB COUPLING};
+\node[outputbox] (out1) at (4.0,2.1) {
+	\textbf{Native IGM grid}\\
+	Resample probabilities, presence, and fractions to the model grid.
+};
+\node[outputbox] (out2) at (12.0,2.1) {
+	\textbf{Cliff state fields}\\
+	Store four category fractions and their total.
+};
+\node[outputbox] (out3) at (20.0,2.1) {
+	\textbf{Debris SMB}\\
+	Blend debris and clean-ice SMB using the total cliff fraction.
+};
+\draw[flow] (out1.east) -- (out2.west);
+\draw[flow] (out2.east) -- (out3.west);
+\draw[flow] (run5.south) -- ++(0,-.4) -|
+	node[pos=.25,above,font=\tiny,fill=white,inner sep=1pt]
+	{native-grid prediction fields} (out1.north);
+\end{tikzpicture}
+\end{center}
+\end{landscape}
+\clearpage
+
+\section{Scope}
+Run 049 predicts four separate cliff categories on debris-covered glacier cells:
+stream-influenced, pond-influenced, crevasse-originated, and undefined. For each
+category, the classifier predicts presence probability. IGM uses these
+probabilities to draw a spatially correlated presence field, samples a positive
+cell-area fraction where present, and combines the four fractions into a total
+cliff fraction for the debris-SMB calculation.
+
+The deployed model is the 100 m model in
+\path{user/code/processes/cliff_prediction_models_run049.joblib}. Its four
+category outputs are ordered as stream, pond, crevasse, and undefined. The IGM
+adapter is in \path{user/code/processes/cliff_prediction.py}; feature
+construction is in \path{user/code/processes/cliff_utils.py}.
+
+\section{Training and Features}
+A category is present when its raw area fraction exceeds $10^{-3}$. Eligible
+training cells have positive debris thickness and finite targets for all
+categories. Half of each glacier's eligible cells were sampled with the seeded
+per-glacier sampling procedure. The final model was fitted to the sampled cells
+from all 67 glaciers, giving 9,956 training cells per category; there is no
+held-out set for that final fit.
+
+Each category uses a binary random forest with 500 trees, minimum leaf size 5,
+maximum feature fraction 0.5, class-balanced bootstrap samples, and random seed
+42. Non-finite features are replaced with medians estimated from that model's
+training sample.
+
+The common local windows are 3\,$\times$\,3 and 11\,$\times$\,11 cells at
+100 m. For the four base predictors (\texttt{velocity\_Millan2022},
+\texttt{dStress}, \texttt{debris\_thickness}, and \texttt{slope\_rad}), this
+gives 20 local features: center, neighbor mean, and neighbor standard deviation
+for the 3\,$\times$\,3 window, followed by neighbor mean and standard deviation
+for the 11\,$\times$\,11 window. The 11\,$\times$\,11 summaries exclude the
+center.
+
+All categories include upstream summaries. Upstream and downstream traces use
+mean, minimum, maximum, and trend at 200, 500, and 1000 m, sampled along 50 m
+midpoint steps. Mean, minimum, and maximum exclude the center; trend is the
+least-squares slope against distance, includes the center, and is expressed per
+100 m. Upstream traces move backward against flow. Downstream traces move
+forward with flow. Only the stream model includes downstream features. Pond uses
+\texttt{elevation\_AW3D} as a fifth predictor in its local and upstream
+features.
+
+\begin{center}
+\begin{tabular}{lrl}
+\toprule
+Category & Features & Composition \\
+\midrule
+Stream & 116 & 20 local + 48 upstream + 48 downstream \\
+Pond & 85 & 25 local + 60 upstream, including elevation \\
+Crevasse & 68 & 20 local + 48 upstream \\
+Undefined & 68 & 20 local + 48 upstream \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Training flow direction is derived from Millan velocity components smoothed over
+about 100 m. When speed is below 1 m\,yr$^{-1}$ or velocity is missing,
+direction falls back to the negative gradient of surface elevation smoothed
+over about 150 m. Feature samples are bilinear; missing path samples are handled
+by the model's training-median imputation.
+
+\section{Five-Fold Evaluation}
+The 67 glaciers are grouped into five fixed folds, keeping each glacier wholly in
+one fold. Every fold model trains on the other four folds and predicts all
+eligible cells in its held-out glaciers. Fold-specific medians are estimated
+only from the training glaciers. Native-grid fold metrics score the seeded
+half-sample; the common-grid comparison scores 19,812 shared eligible 100 m
+cells across all glaciers.
+
+For nested calibration evaluation, each outer fold's calibrator is fitted using
+inner glacier-held-out predictions from the other four folds, then assessed on
+the untouched outer glaciers. This avoids evaluating a calibrator on the same
+OOF probabilities used to fit it. Both the final model and the deployed
+calibrators are then fitted using all 67 glaciers' seeded samples and their
+five-fold OOF predictions, respectively.
+
+\subsection{Probability Calibration}
+Run 049 uses a per-category monotone Platt transform:
+\[
+ p^{\rm cal}=\operatorname{logit}^{-1}\!\left(a+b\,\operatorname{logit}
+ \left(\operatorname{clip}(p^{\rm raw},10^{-5},1-10^{-5})\right)\right),
+ \qquad b>0.
+\]
+The fit minimizes weighted binary log loss, with equal total weight per glacier
+and a small penalty on the log-slope. The final coefficients are:
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Category & Intercept $a$ & Slope $b$ \\
+\midrule
+Stream & -0.369751 & 0.748595 \\
+Pond & -0.609068 & 1.002573 \\
+Crevasse & -1.010939 & 0.745202 \\
+Undefined & -0.643224 & 0.676620 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On pooled outer-fold predictions at common 100 m cells, raw versus calibrated
+scores were:
+
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+Category & Brier & Log loss & 10-bin ECE & ROC AUC \\
+\midrule
+Stream & 0.1871 $\to$ 0.1848 & 0.5541 $\to$ 0.5494 & 0.0496 $\to$ 0.0239 & 0.6847 $\to$ 0.6832 \\
+Pond & 0.1040 $\to$ 0.1028 & 0.3430 $\to$ 0.3404 & 0.0394 $\to$ 0.0295 & 0.7651 $\to$ 0.7647 \\
+Crevasse & 0.0695 $\to$ 0.0637 & 0.2438 $\to$ 0.2286 & 0.0420 $\to$ 0.0078 & 0.7913 $\to$ 0.7895 \\
+Undefined & 0.1791 $\to$ 0.1752 & 0.5385 $\to$ 0.5294 & 0.0674 $\to$ 0.0283 & 0.6680 $\to$ 0.6672 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Pooled Brier score, log loss, and ECE improved for all categories; fold-level
+improvements were less consistent. Platt calibration preserves ranking, so ROC
+AUC changes little. Full fold metrics and the reliability plot are in
+\path{049_final_100m_directional_5fold_cv_results/nested_platt_common_100m_metrics.csv},
+\path{049_final_100m_directional_5fold_cv_results/nested_platt_native_metrics.csv},
+and \path{049_final_100m_directional_5fold_cv_results/nested_platt_reliability.png}.
+
+\section{IGM Inference}
+Run 049 predicts on a 100 m feature grid. The IGM state adapter resamples other
+grid resolutions to 100 m and maps predictions back to the native grid.
+Prediction eligibility is finite, positive debris thickness within the glacier
+mask. Flow tracing uses cells with finite \texttt{dStress} or velocity. The
+modeled \texttt{uvelsurf} and \texttt{vvelsurf} provide flow direction at
+inference; the model's velocity predictor is the modeled speed magnitude. Pond
+elevation uses \texttt{state.elevation\_AW3D} when supplied, otherwise
+\texttt{state.usurf} as a proxy for the training \texttt{elevation\_AW3D}
+raster.
+
+Set \texttt{processes.debris\_cover.smb.cliff\_prediction.model\_file} to
+\texttt{cliff\_prediction\_models\_run049.joblib}. The matching parameters are
+in \texttt{cliff\_prediction\_parameters\_run049.json}, which the adapter
+selects automatically when no other parameter file is specified. Calibration
+defaults on for this model; set \texttt{probability\_calibration=false} to use
+raw forest probabilities. The default \texttt{presence\_mode=spatial\_stochastic}
+uses calibrated probabilities. \texttt{independent\_stochastic} also uses
+calibrated probabilities without spatial presence correlation;
+\texttt{threshold} uses raw probabilities at the configured threshold.
+
+Spatial presence fields and positive fraction magnitudes are sampled separately
+for each category. The run-049 parameter file retains the IGM category fraction
+distributions and spatial correlation ranges; these marginal distributions and
+ranges were not refitted as part of run 049. If category fractions sum above
+one, the default \texttt{rescale} policy scales them to sum to one. The
+resulting category fractions and their total are written to the IGM cliff state
+fields and used by the debris-SMB coupling.
+
+\section{Limitations and Artifacts}
+The evaluation uses one fixed five-fold glacier partition. The common-grid cell
+metrics are pooled over glaciers, so larger glaciers contribute more cells to
+pooled scores. The nested outer-fold calibration assessment is the basis for
+using the Platt transforms; gains were not uniform in every fold. At inference,
+modeled velocity and the \texttt{state.usurf} elevation proxy differ from the
+observed velocity and \texttt{elevation\_AW3D} used for training and should be
+validated for the target application.
+
+The final model bundle, run-specific parameters, calibration script, nested
+metrics, and reliability plot are stored under
+\path{049_final_100m_directional_5fold_cv_results/}. The inference bundle is
+installed at
+\path{user/code/processes/cliff_prediction_models_run049.joblib} and is
+50.54 MiB.
+
+\end{document}

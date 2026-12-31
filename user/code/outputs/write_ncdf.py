@@ -13,6 +13,18 @@ from igm.utils.math.getmag import getmag
 
 def initialize(cfg, state):
 
+    save_interval = getattr(cfg.outputs.write_ncdf, "save", None)
+    if save_interval is not None:
+        save_interval = float(save_interval)
+        if not np.isfinite(save_interval) or save_interval <= 0:
+            raise ValueError("outputs.write_ncdf.save must be a positive finite interval in years.")
+        state.write_ncdf_save_times = np.asarray(
+            np.arange(cfg.processes.time.start, cfg.processes.time.end, save_interval).tolist()
+            + [cfg.processes.time.end],
+            dtype=np.float32,
+        )
+        state.write_ncdf_next_save = 0
+
     # give information on variables for output ncdf, TODO: IMPROVE
     state.var_info_ncdf_ex = {}
     state.var_info_ncdf_ex["topg"] = ["Basal Topography", "m"]
@@ -30,6 +42,9 @@ def initialize(cfg, state):
     state.var_info_ncdf_ex["vvelsurf"] = ["y surface velocity of ice", "m/y"]
     state.var_info_ncdf_ex["wvelsurf"] = ["z surface velocity of ice", "m/y"]
     state.var_info_ncdf_ex["velsurf_mag"] = ["Surface velocity magnitude of ice", "m/y"]
+    state.var_info_ncdf_ex["debris_loading_velsurf_increase"] = [
+        "Change in surface speed due to supraglacial debris loading", "m/y"
+    ]
     state.var_info_ncdf_ex["uvelbase"] = ["x basal velocity of ice", "m/y"]
     state.var_info_ncdf_ex["vvelbase"] = ["y basal velocity of ice", "m/y"]
     state.var_info_ncdf_ex["wvelbase"] = ["z basal velocity of ice", "m/y"]
@@ -52,7 +67,17 @@ def initialize(cfg, state):
 
 
 def run(cfg, state):
-    if state.saveresult:
+    if getattr(cfg.outputs.write_ncdf, "save", None) is None:
+        save_result = state.saveresult
+    else:
+        current_time = state.t.numpy()
+        next_save = state.write_ncdf_next_save
+        save_times = state.write_ncdf_save_times
+        save_result = next_save < len(save_times) and current_time >= save_times[next_save]
+        if save_result:
+            state.write_ncdf_next_save = np.searchsorted(save_times, current_time, side="right")
+
+    if save_result:
 
         if "velbar_mag" in cfg.outputs.write_ncdf.vars_to_save:
             state.velbar_mag = getmag(state.ubar, state.vbar)
